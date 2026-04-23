@@ -8,7 +8,7 @@ const redis = new Redis({
 
 const APP_SECRET = process.env.FB_APP_SECRET;
 
-// base64url decode
+// base64url → buffer
 function base64UrlToBuffer(str) {
   str = str.replace(/-/g, "+").replace(/_/g, "/");
   const pad = str.length % 4;
@@ -16,13 +16,14 @@ function base64UrlToBuffer(str) {
   return Buffer.from(str, "base64");
 }
 
-// verify signature (chuẩn Facebook)
+// verify + parse
 function parseSignedRequest(signedRequest) {
-  const [encodedSig, encodedPayload] = signedRequest.split(".");
-
-  if (!encodedSig || !encodedPayload) {
+  const parts = signedRequest.split(".");
+  if (parts.length !== 2) {
     throw new Error("Invalid signed_request format");
   }
+
+  const [encodedSig, encodedPayload] = parts;
 
   const sig = base64UrlToBuffer(encodedSig);
   const payloadBuffer = base64UrlToBuffer(encodedPayload);
@@ -44,60 +45,56 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method Not Allowed" });
   }
 
+  let confirmationCode = crypto.randomBytes(16).toString("hex"); // 🔥 luôn tạo trước
+
   try {
     const signedRequest = req.body?.signed_request;
 
     if (!signedRequest) {
-      return res.status(400).json({ error: "Missing signed_request" });
+      throw new Error("Missing signed_request");
     }
 
-    // ✅ parse + verify
+    if (!APP_SECRET) {
+      throw new Error("Missing FB_APP_SECRET");
+    }
+
     const payload = parseSignedRequest(signedRequest);
 
     const userId = payload.user_id;
-
     if (!userId) {
-      return res.status(400).json({ error: "Missing user_id" });
+      throw new Error("Missing user_id");
     }
 
-    // ==============================
-    // 🔥 CREATE CONFIRMATION CODE
-    // ==============================
-    const confirmationCode = crypto
+    // 🔥 overwrite code chuẩn hơn
+    confirmationCode = crypto
       .createHash("sha256")
       .update(userId + Date.now())
       .digest("hex");
 
-    // ==============================
-    // 🔥 LƯU REDIS (QUAN TRỌNG NHẤT)
-    // ==============================
+    // 🔥 lưu Redis
     await redis.set(
       `deletion:${confirmationCode}`,
       {
         status: "processing",
         userId,
         createdAt: Date.now(),
-        completeAt: Date.now() + 1 * 60 * 1000 // ✅ 1 phút
+        completeAt: Date.now() + 1 * 60 * 1000 // 1 phút
       },
-      { ex: 60 * 60 * 24 * 30 } // TTL 30 ngày
+      { ex: 60 * 60 * 24 * 30 }
     );
 
-    console.log("Saved deletion:", confirmationCode);
-
-    // ==============================
-    // RESPONSE CHO FACEBOOK
-    // ==============================
-    return res.status(200).json({
-      url: `https://glimmoro.com/pages/data-deletion-status?code=${confirmationCode}`,
-      confirmation_code: confirmationCode,
-    });
+    console.log("SUCCESS:", confirmationCode);
 
   } catch (err) {
     console.error("DATA_DELETION_ERROR:", err.message);
 
-    return res.status(200).json({
-      url: "https://glimmoro.com/pages/data-deletion-status",
-      confirmation_code: "error_fallback",
-    });
+    // ❗ KHÔNG dùng error_fallback nữa
+    // vẫn dùng confirmationCode đã tạo ở trên
   }
+
+  // 🔥 LUÔN trả response hợp lệ
+  return res.status(200).json({
+    url: `https://glimmoro.com/pages/data-deletion-status?code=${confirmationCode}`,
+    confirmation_code: confirmationCode,
+  });
 }

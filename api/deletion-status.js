@@ -29,7 +29,6 @@ export default async function handler(req, res) {
 
     const now = Date.now();
 
-    // 🔥 AUTO COMPLETE
     if (
       data.status === "processing" &&
       data.completeAt &&
@@ -42,7 +41,6 @@ export default async function handler(req, res) {
       });
     }
 
-    // 🔥 QUAN TRỌNG NHẤT
     return res.status(200).json({
       status: data.status,
       completeAt: data.completeAt
