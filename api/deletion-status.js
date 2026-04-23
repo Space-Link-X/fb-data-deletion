@@ -6,7 +6,6 @@ const redis = new Redis({
 });
 
 export default async function handler(req, res) {
-  // ✅ CORS
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET");
 
@@ -28,15 +27,14 @@ export default async function handler(req, res) {
       return res.status(404).json({ status: "not_found" });
     }
 
-    // 🔥 AUTO COMPLETE LOGIC
     const now = Date.now();
 
+    // 🔥 AUTO COMPLETE
     if (
       data.status === "processing" &&
       data.completeAt &&
       now >= data.completeAt
     ) {
-      // update Redis → completed
       data.status = "completed";
 
       await redis.set(key, data, {
@@ -44,8 +42,10 @@ export default async function handler(req, res) {
       });
     }
 
+    // 🔥 QUAN TRỌNG NHẤT
     return res.status(200).json({
       status: data.status,
+      completeAt: data.completeAt
     });
 
   } catch (err) {
