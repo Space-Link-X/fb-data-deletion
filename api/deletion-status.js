@@ -6,7 +6,7 @@ const redis = new Redis({
 });
 
 export default async function handler(req, res) {
-  // ✅ CORS FIX
+  // ✅ CORS
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET");
 
@@ -21,10 +21,27 @@ export default async function handler(req, res) {
   }
 
   try {
-    const data = await redis.get(`deletion:${code}`);
+    const key = `deletion:${code}`;
+    let data = await redis.get(key);
 
     if (!data) {
       return res.status(404).json({ status: "not_found" });
+    }
+
+    // 🔥 AUTO COMPLETE LOGIC
+    const now = Date.now();
+
+    if (
+      data.status === "processing" &&
+      data.completeAt &&
+      now >= data.completeAt
+    ) {
+      // update Redis → completed
+      data.status = "completed";
+
+      await redis.set(key, data, {
+        ex: 60 * 60 * 24 * 30,
+      });
     }
 
     return res.status(200).json({
