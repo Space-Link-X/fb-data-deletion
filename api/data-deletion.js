@@ -1,16 +1,23 @@
 import crypto from "crypto";
+import { Redis } from "@upstash/redis";
 
-const APP_SECRET = process.env.FB_APP_SECRET; // set trong Vercel
+const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_REST_URL,
+  token: process.env.UPSTASH_REDIS_REST_TOKEN,
+});
 
+const APP_SECRET = process.env.FB_APP_SECRET;
+
+// base64url decode
 function base64UrlDecode(str) {
   str = str.replace(/-/g, "+").replace(/_/g, "/");
   return Buffer.from(str, "base64").toString("utf8");
 }
 
+// verify signature
 function verifySignedRequest(signedRequest, appSecret) {
   const [encodedSig, encodedPayload] = signedRequest.split(".");
 
-  // recreate signature
   const expectedSig = crypto
     .createHmac("sha256", appSecret)
     .update(encodedPayload)
@@ -34,30 +41,12 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: "Missing signed_request" });
     }
 
-    const parts = signedRequest.split(".");
-    if (parts.length !== 2) {
-      return res.status(400).json({ error: "Invalid signed_request format" });
-    }
-
-    const [encodedSig, encodedPayload] = parts;
-
-    // ==============================
-    // 1. VERIFY SIGNATURE (PRODUCTION)
-    // ==============================
-    if (!APP_SECRET) {
-      console.error("Missing FB_APP_SECRET");
-      return res.status(500).json({ error: "Server config error" });
-    }
-
-    const isValid = verifySignedRequest(signedRequest, APP_SECRET);
-
-    if (!isValid) {
+    // verify
+    if (!verifySignedRequest(signedRequest, APP_SECRET)) {
       return res.status(403).json({ error: "Invalid signature" });
     }
 
-    // ==============================
-    // 2. DECODE PAYLOAD
-    // ==============================
+    const [, encodedPayload] = signedRequest.split(".");
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
 
     const userId = payload.user_id;
@@ -65,19 +54,25 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: "Missing user_id" });
     }
 
-    console.log("Delete request from Facebook for user:", userId);
-
-    // ==============================
-    // 3. CREATE CONFIRMATION CODE
-    // ==============================
+    // create confirmation code
     const confirmationCode = crypto
       .createHash("sha256")
       .update(userId + Date.now())
       .digest("hex");
 
-    // ==============================
-    // 4. RESPONSE (NO REAL DELETE)
-    // ==============================
+    // 🔥 LƯU REDIS (TTL 30 ngày)
+    await redis.set(
+      `deletion:${confirmationCode}`,
+      {
+        status: "processing",
+        userId,
+        createdAt: Date.now(),
+      },
+      { ex: 60 * 60 * 24 * 30 } // 30 days
+    );
+
+    console.log("Saved deletion request:", confirmationCode);
+
     return res.status(200).json({
       url: `https://glimmoro.com/pages/data-deletion-status?code=${confirmationCode}`,
       confirmation_code: confirmationCode,
