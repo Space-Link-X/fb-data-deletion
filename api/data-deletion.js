@@ -78,7 +78,7 @@ export default async function handler(req, res) {
         status: "processing",
         userId,
         createdAt: Date.now(),
-        completeAt: Date.now() + 1 * 60 * 1000 // 1 phút
+        completeAt: Date.now() + 30 * 1000 // ✅ 30s
       },
       { ex: 60 * 60 * 24 * 30 }
     );
