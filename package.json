@@ -1,5 +1,9 @@
 {
   "dependencies": {
     "@upstash/redis": "^1.37.0"
+  },
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
   }
 }
