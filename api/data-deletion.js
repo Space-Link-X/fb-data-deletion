@@ -6,7 +6,13 @@ const redis = new Redis({
   token: process.env.UPSTASH_REDIS_REST_TOKEN,
 });
 
-const APP_SECRET = process.env.FB_APP_SECRET;
+// One callback serves several Meta apps of the same business (Glimmoro, Glimmoro Publisher).
+// FB_APP_SECRET = original app; FB_APP_SECRETS = optional comma-separated extra app secrets.
+function appSecrets() {
+  return [process.env.FB_APP_SECRET, ...(process.env.FB_APP_SECRETS || "").split(",")]
+    .map((s) => (s || "").trim())
+    .filter(Boolean);
+}
 
 function base64UrlToBuffer(str) {
   let normalized = str.replace(/-/g, "+").replace(/_/g, "/");
@@ -15,13 +21,14 @@ function base64UrlToBuffer(str) {
   return Buffer.from(normalized, "base64");
 }
 
-function parseSignedRequest(signedRequest, appSecret = APP_SECRET) {
+function parseSignedRequest(signedRequest, secrets = appSecrets()) {
   const parts = signedRequest.split(".");
   if (parts.length !== 2) {
     throw new Error("Invalid signed_request format");
   }
 
-  if (!appSecret) {
+  const secretList = (Array.isArray(secrets) ? secrets : [secrets]).filter(Boolean);
+  if (!secretList.length) {
     throw new Error("Missing FB_APP_SECRET");
   }
 
@@ -34,16 +41,12 @@ function parseSignedRequest(signedRequest, appSecret = APP_SECRET) {
     throw new Error("Invalid signed_request algorithm");
   }
 
-  const expectedSig = crypto
-    .createHmac("sha256", appSecret)
-    .update(encodedPayload)
-    .digest();
+  const valid = secretList.some((secret) => {
+    const expectedSig = crypto.createHmac("sha256", secret).update(encodedPayload).digest();
+    return sig.length === expectedSig.length && crypto.timingSafeEqual(sig, expectedSig);
+  });
 
-  if (sig.length !== expectedSig.length) {
-    throw new Error("Invalid signature length");
-  }
-
-  if (!crypto.timingSafeEqual(sig, expectedSig)) {
+  if (!valid) {
     throw new Error("Invalid signature");
   }
 
@@ -57,21 +60,25 @@ export function createDataDeletionHandler(redisClient = redis) {
     }
 
     let confirmationCode = crypto.randomBytes(16).toString("hex");
+    let userId;
 
+    // Reject requests that are not genuinely signed by Meta (no confirmation code issued).
     try {
       const signedRequest = req.body?.signed_request;
-
       if (!signedRequest) {
         throw new Error("Missing signed_request");
       }
-
-      const payload = parseSignedRequest(signedRequest);
-      const userId = payload.user_id;
-
+      userId = parseSignedRequest(signedRequest).user_id;
       if (!userId) {
         throw new Error("Missing user_id");
       }
+    } catch (err) {
+      console.error("DATA_DELETION_REJECTED:", err.message);
+      return res.status(400).json({ error: "Invalid signed_request" });
+    }
 
+    // Valid request: storage failures still return 200 so Meta always gets a confirmation.
+    try {
       confirmationCode = crypto
         .createHash("sha256")
         .update(userId + Date.now())
