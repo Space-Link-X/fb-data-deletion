@@ -60,15 +60,15 @@ test("data-deletion saves processing record for valid signature", async () => {
   assert.equal(calls[0][1].status, "processing");
 });
 
-test("data-deletion handles invalid signature without throwing", async () => {
+test("data-deletion rejects invalid signature with 400", async () => {
   const handler = createDataDeletionHandler({ set: async () => { throw new Error("should not call"); } });
   const res = createMockRes();
 
   const invalid = `short.${Buffer.from(JSON.stringify({ user_id: "u1", algorithm: "HMAC-SHA256" })).toString("base64url")}`;
   await handler({ method: "POST", body: { signed_request: invalid } }, res);
 
-  assert.equal(res.statusCode, 200);
-  assert.ok(res.body.confirmation_code);
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.confirmation_code, undefined);
 });
 
 test("data-deletion handles invalid algorithm", async () => {
@@ -77,6 +77,34 @@ test("data-deletion handles invalid algorithm", async () => {
 
   await handler({ method: "POST", body: { signed_request: buildSignedRequest({ algorithm: "HMAC-SHA1" }) } }, res);
 
+  assert.equal(res.statusCode, 400);
+});
+
+test("data-deletion rejects missing signed_request and garbage", async () => {
+  const handler = createDataDeletionHandler({ set: async () => { throw new Error("should not call"); } });
+  for (const body of [{}, { signed_request: "invalid" }]) {
+    const res = createMockRes();
+    await handler({ method: "POST", body }, res);
+    assert.equal(res.statusCode, 400);
+  }
+});
+
+test("data-deletion accepts requests signed by an extra app secret (FB_APP_SECRETS)", async () => {
+  process.env.FB_APP_SECRETS = "other-app-secret, publisher-secret";
+  const calls = [];
+  const handler = createDataDeletionHandler({ set: async (...a) => calls.push(a) });
+  const res = createMockRes();
+  await handler({ method: "POST", body: { signed_request: buildSignedRequest({ secret: "publisher-secret" }) } }, res);
+  delete process.env.FB_APP_SECRETS;
+  assert.equal(res.statusCode, 200);
+  assert.ok(res.body.confirmation_code);
+  assert.equal(calls.length, 1);
+});
+
+test("data-deletion still returns 200 for a valid request when storage fails", async () => {
+  const handler = createDataDeletionHandler({ set: async () => { throw new Error("redis down"); } });
+  const res = createMockRes();
+  await handler({ method: "POST", body: { signed_request: buildSignedRequest() } }, res);
   assert.equal(res.statusCode, 200);
   assert.ok(res.body.confirmation_code);
 });
